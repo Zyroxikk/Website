@@ -1,0 +1,94 @@
+import { PGlite } from '@electric-sql/pglite';
+import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import worker from '../src/index.mjs';
+import { adapter } from '../api/hub.mjs';
+test('AmyStore uses transactional PostgreSQL balances and inventory', async () => {
+  const db = new PGlite();
+  await db.exec(await readFile(new URL('../schema.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migration-v2.sql',import.meta.url),'utf8'));
+  await db.exec(await readFile(new URL('../migration-v2.sql',import.meta.url),'utf8'));
+  const token = 'a'.repeat(64), otherToken = 'c'.repeat(64);
+  const user = '1'.repeat(32), peer = '2'.repeat(32);
+  const env = { DB: adapter({query: (q,args) => db.query(q,args).then(r => ({...r,rowCount:r.affectedRows})),transaction: x => Promise.all(x)}), OWNER_UUID:user };
+  for (const [id, name, auth] of [[user,'PlayerOne',token],[peer,'PlayerTwo',otherToken]]) {
+    await db.query('INSERT INTO users VALUES ($1,$2,0)',[id,name]);
+    await db.query('INSERT INTO sessions VALUES ($1,$2,$3)',[createHash('sha256').update(auth).digest('hex'),id,Math.floor(Date.now()/1000)+3600]);
+  }
+  async function request(path,method='GET',data,auth=token,expected=200) {
+    const response = await worker.fetch(new Request('https://test.invalid'+path,{method,headers:{Authorization:'Bearer '+auth},body:data===undefined?undefined:JSON.stringify(data)}),env);
+    const result = await response.json();
+    assert.equal(response.status,expected,JSON.stringify(result));
+    return result;
+  }
+  assert.deepEqual(await request('/api/cosmetics'),{cosmetics:[]});
+  const challenge = await request('/api/auth/challenge','POST',{name:'PlayerOne'});
+  assert.equal(challenge.serverId.length,40);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async input => {
+    const url = new URL(input);
+    assert.equal(url.origin,'https://sessionserver.mojang.com');
+    assert.equal(url.pathname,'/session/minecraft/hasJoined');
+    assert.equal(url.searchParams.get('serverId'),challenge.serverId);
+    assert.equal(url.searchParams.get('username'),'PlayerOne');
+    return Response.json({id:user,name:'PlayerOne'});
+  };
+  try {
+    const verified = await request('/api/auth/verify','POST',{serverId:challenge.serverId});
+    assert.equal(verified.profile.id,user);
+    assert.equal((await request('/api/me','GET',undefined,verified.token)).owner,true);
+    await request('/api/auth/verify','POST',{serverId:challenge.serverId},token,401);
+  } finally { globalThis.fetch = originalFetch; }
+  const pairing = await request('/api/auth/pair','POST');
+  assert.equal(pairing.expiresIn,300);
+  assert.equal((await request('/api/auth/redeem','POST',{code:pairing.code})).token.length,64);
+  await request('/api/auth/redeem','POST',{code:pairing.code},token,401);
+  assert.equal((await request('/api/me')).privacy.shareOnline,false);
+  await request('/api/friends/request','POST',{name:'PlayerTwo'});
+  assert.equal((await request('/api/friends','GET',undefined,otherToken)).friends[0].direction,'incoming');
+  await request('/api/friends/accept','POST',{id:user},otherToken);
+  await request("/api/client/world-invites","POST",{id:peer,address:"mc.example.com:25565"});
+  assert.equal((await request("/api/client/world-invites","GET",undefined,otherToken)).invites[0].address,"mc.example.com:25565");
+  await request("/api/client/world-invites","POST",{id:peer,address:"192.168.0.15"},token,400);
+  assert.equal((await request('/api/friends')).friends[0].online,false);
+  await request('/api/client/privacy','PUT',{shareOnline:true,showBadge:false},otherToken);
+  assert.equal((await request('/api/friends')).friends[0].online,true);
+  assert.equal((await request('/api/client/players','POST',{uuids:[user,peer]})).players[peer].badge,false);
+  await request('/api/blocks','POST',{id:peer});
+  assert.equal((await request('/api/blocks')).blocks[0].id,peer);
+  assert.deepEqual((await request("/api/client/world-invites","GET",undefined,otherToken)).invites,[]);
+  assert.equal((await db.query("SELECT COUNT(*)::int AS count FROM world_invites")).rows[0].count,0);
+  assert.equal((await request('/api/friends')).friends.length,0);
+  await request('/api/friends/request','POST',{name:'PlayerOne'},otherToken,409);
+  await request('/api/blocks/'+peer,'DELETE');
+  await request('/api/friends/request','POST',{name:'PlayerOne'},otherToken);
+  const item='4'.repeat(32);
+  await db.query("INSERT INTO cosmetics(id,name,type,texture,created,price) VALUES ($1,'Paid cape','cape','AA==',0,200)",[item]);
+  await request('/api/equip','POST',{id:item},otherToken,403);
+  await request('/api/admin/coins','POST',{name:'PlayerTwo',coins:500});
+  await request('/api/admin/coins','POST',{name:'PlayerTwo',coins:500},otherToken,403);
+  await request('/api/shop/buy','POST',{id:item,price:100},otherToken,409);
+  await request('/api/shop/buy','POST',{id:item,price:200},otherToken);
+  assert.equal((await request('/api/shop/buy','POST',{id:item,price:200},otherToken)).alreadyOwned,true);
+  assert.equal((await request('/api/wallet','GET',undefined,otherToken)).balance,300);
+  await request('/api/equip','POST',{id:item},otherToken);
+  assert.equal((await request('/api/inventory','GET',undefined,otherToken)).cosmetics[0].id,item);
+  assert.equal((await request('/api/players/'+peer+'/cosmetics')).cosmetics[0].id,item);
+  const gift=await request('/api/admin/gifts','POST',{coins:70,days:2,cosmeticId:null},token,201);
+  await request('/api/gifts/redeem','POST',{code:gift.code},otherToken);
+  await request('/api/gifts/redeem','POST',{code:gift.code},otherToken,409);
+  await request('/api/wallet/daily','POST',undefined,otherToken);
+  await request('/api/wallet/daily','POST',undefined,otherToken,409);
+  const wallet=await request('/api/wallet','GET',undefined,otherToken);
+  assert.equal(wallet.balance,670);
+  assert.equal(wallet.history.length,4);
+  assert.equal(wallet.canClaim,false);
+  await request('/api/equip/cape','DELETE',undefined,otherToken);
+  assert.equal((await request('/api/players/'+peer+'/cosmetics')).cosmetics.length,0);
+  await request('/api/cosmetics/'+item,'PATCH',{price:0});
+  assert.equal((await request('/api/cosmetics')).cosmetics[0].price,0);
+  await db.close();
+  console.log('Hub smoke: schema, catalogue, challenge, single-use pairing, friend requests, presence, badge privacy, blocking, shop, wallet, gifts, daily rewards and inventory passed');
+});

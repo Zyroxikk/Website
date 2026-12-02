@@ -1,8 +1,8 @@
-# AmyClient Hub — Vercel + Neon
-Polski panel WWW i API. Projekt startowy, nieopublikowany.
+# AmyClient Hub 2.0 — Vercel + Neon
+Polski panel WWW, API, AmyStore i wirtualne AmyCoins. Instrukcja aktualizacji produkcji jest w DEPLOY.md.
 
 ## Wdrożenie
-1. Utwórz darmowy projekt Neon (https://console.neon.tech). W SQL Editor uruchom zawartość `schema.sql`. Skopiuj connection string do prywatnej zmiennej DATABASE_URL, nie do repozytorium.
+1. Utwórz darmowy projekt Neon (https://console.neon.tech). W SQL Editor uruchom zawartość `schema.sql`, następnie `migration-v2.sql`. Skopiuj connection string do prywatnej zmiennej DATABASE_URL, nie do repozytorium.
 2. Rozpakuj ZIP do nowego pustego katalogu. Na GitHubie wybierz Add file → Upload files i przeciągnij bezpośrednio foldery api, public, src oraz pliki package.json, schema.sql, vercel.json i README.md. Nie przeciągaj samego ZIP ani wnętrza folderów osobno. Jeżeli masz już package.json, zastąp go tym z paczki. W Dolphinie Ctrl+H pokazuje pliki ukryte (.gitignore i .env.example). Nie przesyłaj .env ani kluczy. W repozytorium nie powinno być wrangler.toml.
 3. W https://vercel.com/new zaimportuj repozytorium, wybierz Other jako Framework Preset, pozostaw standardową konfigurację; vercel.json ustawia katalog public i nie wymaga budowania frontendu. Katalog public zawiera stronę, api zawiera funkcję Node.
 4. W ustawieniach Environment Variables dodaj DATABASE_URL (z Neon) oraz OWNER_UUID (UUID konta Minecraft Java właściciela).
@@ -48,6 +48,26 @@ Dodaj panel znajomych z odświeżaniem po operacji i na otwarcie ekranu. Zaprosz
 ## Stan i ograniczenia
 - Kod JS przeszedł kontrolę składni Node. Migracja PostgreSQL i wdrożenie Vercel wymagają testu na prawdziwej bazie Neon; nie testowano prawdziwej sesji Minecraft. Wymagane testy integracyjne przed publikacją.
 - Brak dostępu do istniejącego kodu AmyClient: trzeba dostosować launcher i mod do nowego kontraktu.
-- Kosmetyki są bezpłatne dla wszystkich zweryfikowanych użytkowników, po jednym na typ. Nie ma zakupu, płatności, prywatnych przydziałów ani renderera 3D.
+- Kosmetyki są bezpłatne lub odblokowywane za AmyCoins. W grze pozostaje jeden wyposażony kosmetyk na typ. Nie ma prawdziwych płatności ani renderera 3D.
 - Katalog ograniczony do 200 wpisów, lista znajomych do 200 relacji, tekstury do 250 KB. Weryfikacja PNG sprawdza nagłówek i wymiary, nie dekoduje całego obrazu; przed publicznym wydaniem dodaj pełną walidację plików.
-- Przed otwarciem publicznym dodaj limity per IP/użytkownik (zwłaszcza auth/challenge), blokowanie zaproszeń, usuwanie konta i danych, moderację oraz informację o prywatności. Obecnie przechowywane są tylko UUID, nick, relacje i wyposażenie oraz krótkotrwałe skróty sesji/kodów. Nie udostępniaj publicznie danych znajomych.
+- Przed otwarciem publicznym dodaj limity per IP/użytkownik (zwłaszcza auth/challenge), testy blokowania zaproszeń, usuwanie konta i danych, moderację oraz informację o prywatności. Obecnie przechowywane są tylko UUID, nick, relacje i wyposażenie oraz krótkotrwałe skróty sesji/kodów. Nie udostępniaj publicznie danych znajomych.
+
+## Aktualizacja istniejącej strony amyclient.vercel.app
+1. W Neon SQL Editor, na tej samej bazie co DATABASE_URL, wykonaj **migration-v2.sql**. Nie kasuj istniejących tabel ani bazy. Migracja zachowuje stare kosmetyki jako darmowe i zapisuje już założone kosmetyki do garderoby. Można wykonać ponownie.
+2. W repozytorium podłączonym do Vercel zastąp pliki z folderów api, public, src oraz package.json, vercel.json, README.md, schema.sql; dodaj migration-v2.sql. Nie zmieniaj DATABASE_URL ani OWNER_UUID.
+3. Vercel powinien automatycznie wdrożyć nowy commit. Sprawdź /api/health (version:2) oraz /api/cosmetics.
+4. Zaloguj się kodem z AmyClient. W panelu właściciela przyznaj monety własnemu kontu testowemu, dodaj darmowy i płatny PNG. Sprawdź zakup, ponowny zakup, brak środków, założenie, kod prezentowy (także ponowne wykorzystanie), blokowanie znajomych.
+
+### Nowe endpointy (autoryzacja Bearer jak dotychczas)
+- GET /api/wallet — {balance,history}; GET /api/inventory — {cosmetics:[...]}.
+- POST /api/shop/buy — {id,price}; cena musi odpowiadać cenie w katalogu. Operacja atomowa, ponowny zakup nie obciąża drugi raz.
+- POST /api/gifts/redeem — {code}; kod jednorazowy.
+- POST /api/admin/coins — {name,coins}; właściciel.
+- POST /api/admin/gifts — {coins,cosmeticId,days}; właściciel. Zwraca kod tylko przy utworzeniu.
+- PATCH /api/cosmetics/:id — {price}; właściciel. POST /api/cosmetics obsługuje opcjonalne price (domyślnie 0). GET /api/cosmetics zwraca price.
+- GET /api/admin/stats — właściciel. GET /api/blocks, POST /api/blocks {id}, DELETE /api/blocks/:id.
+- POST /api/equip nadal działa dla darmowych kosmetyków i zakupionych przedmiotów; płatny kosmetyk bez uprawnienia zwraca 403.
+
+### Płatności i ograniczenia
+AmyCoins są wyłącznie wirtualnymi punktami. Źródła to codzienne nagrody, przyznanie przez właściciela i jednorazowe kody. Brak sprzedaży za pieniądze, wypłat, płatności kartą i losowych skrzynek. Vercel Hobby jest niekomercyjny; sprzedaż wymaga osobnego zgodnego hostingu, odpowiednich kont i udziału dorosłego opiekuna oraz prowizji. Nie dodano integracji Stripe ani PayPal.
+Nie testowano prawdziwego wdrożenia ani migracji na Neon, renderera w grze, realnego logowania lub obciążenia. Kontrola składni i testy routingu z atrapą bazy nie zastępują testów integracyjnych. Przed udostępnieniem publicznym potrzebne są limity zapytań, walidacja całego PNG, moderacja, polityka prywatności, usuwanie kont i testy bezpieczeństwa.
